@@ -1,0 +1,42 @@
+name: Deploy to InterServer
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: interserver-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: interserver
+    env:
+      SFTP_HOST: ${{ vars.INTERSERVER_SFTP_HOST }}
+      SFTP_PORT: ${{ vars.INTERSERVER_SFTP_PORT || '22' }}
+      SFTP_USER: ${{ secrets.INTERSERVER_SFTP_USER }}
+      SFTP_KEY: ${{ secrets.INTERSERVER_SFTP_PRIVATE_KEY }}
+      SFTP_KNOWN_HOSTS: ${{ vars.INTERSERVER_SFTP_KNOWN_HOSTS }}
+      SFTP_WEBROOT: ${{ vars.INTERSERVER_SFTP_WEBROOT }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upload static site
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f site/index.html
+          : "${SFTP_HOST:?}" "${SFTP_USER:?}" "${SFTP_KEY:?}" "${SFTP_KNOWN_HOSTS:?}" "${SFTP_WEBROOT:?}"
+          [[ "$SFTP_WEBROOT" =~ ^/?[a-zA-Z0-9_./-]+$ ]]
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          printf '%s\n' "$SFTP_KEY" > "$work/key"
+          printf '%s\n' "$SFTP_KNOWN_HOSTS" > "$work/known_hosts"
+          chmod 600 "$work/key"
+          printf 'cd "%s"\nput -r site/. .\n' "$SFTP_WEBROOT" > "$work/batch"
+          sftp -b "$work/batch" -i "$work/key" -P "$SFTP_PORT" \
+            -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$work/known_hosts" "$SFTP_USER@$SFTP_HOST"
+      - name: Verify deployed homepage
+        run: |
+          curl --fail --silent --show-error --retry 3 https://savethetigers.stillmatter3d.com/ -o "$RUNNER_TEMP/live.html"
+          cmp site/index.html "$RUNNER_TEMP/live.html"
